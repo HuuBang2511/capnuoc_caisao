@@ -37,6 +37,9 @@ return [
             'dongho' => '23G300059',
             'ten' => 'D100 (lưu động) PV Cái Sao',
             'ten_ngan' => 'Đồng hồ D100',
+            // D100 là nguồn tổng cấp cho 3 vùng D80, D50, D40:
+            // sản lượng vùng D100 = D100 − D80 − D50 − D40 (bảng thất thoát ở Dashboard)
+            'tru_vung' => ['026023120036', '026023120031', '026023120032'],
             'lat' => 10.345038,
             'lng' => 105.467377,
         ],

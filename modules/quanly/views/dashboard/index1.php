@@ -1904,7 +1904,8 @@ document.addEventListener('DOMContentLoaded', function() {
             body += '<tr data-logger="' + ttEsc(s.logger) + '">' +
                 '<td class="ttc-stt">' + (i + 1) + '</td>' +
                 '<td class="ttc-name" title="' + ttEsc(s.ten_day_du) + (s.error ? ' — ' + ttEsc(s.error) : '') + '">' + ttEsc(s.ten) +
-                    (s.error ? ' <i class="fa-solid fa-triangle-exclamation" style="color:#dc2626"></i>' : '') + '</td>' +
+                    (s.error ? ' <i class="fa-solid fa-triangle-exclamation" style="color:#dc2626"></i>' : '') +
+                    (s.ghi_chu ? '<br><small style="font-weight:400;color:#64748b;">(' + ttEsc(s.ghi_chu) + ')</small>' : '') + '</td>' +
                 '<td class="ttc-in"><input type="number" min="0" step="1" data-f="so_dongho_kh" value="' + (s.so_dongho_kh ?? '') + '"></td>' +
                 '<td class="ttc-in"><input type="number" min="0" step="0.1" data-f="san_luong_kh" value="' + (s.san_luong_kh ?? '') + '"></td>' +
                 calcCells + '</tr>';
@@ -1958,6 +1959,12 @@ document.addEventListener('DOMContentLoaded', function() {
                 TT_KEYS.forEach(function(k) {
                     ttSet(r.tr.querySelector('td[data-day="' + day + '"][data-k="' + k[0] + '"]'), c[k[0]], k[1], k[2]);
                 });
+                // Đồng hồ nguồn tổng: rê chuột vào ô SL phân vùng xem số đo gốc của đồng hồ
+                var vd = r.s.volumes && r.s.volumes[day];
+                if (vd && vd.tong !== undefined && vd.tong !== null) {
+                    r.tr.querySelector('td[data-day="' + day + '"][data-k="pv"]').title =
+                        'Số đo đồng hồ: ' + ttNum(vd.tong, 1) + ' m³ — ' + (r.s.ghi_chu || '');
+                }
                 if (vol === null || vol === undefined) okPV = false; else tPV += vol;
             });
             // Dòng tổng chỉ tính khi đủ số liệu cả 4 đồng hồ, tránh ra tỷ lệ sai do thiếu

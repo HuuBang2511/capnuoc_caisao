@@ -272,6 +272,31 @@ class DashboardController extends QuanlyBaseController
             if ($item['volumes'] === null) $item['error'] = 'Không lấy được dữ liệu đồng hồ';
             $stations[] = $item;
         }
+
+        // Đồng hồ nguồn tổng (cấu hình 'tru_vung'): SL vùng = SL đồng hồ − SL các đồng hồ vùng con nó cấp
+        $byLogger = array_column(DongHoNuocApi::stations(), null, 'logger');
+        foreach ($stations as &$item) {
+            $tru = $byLogger[$item['logger']]['tru_vung'] ?? [];
+            if (!$tru || $item['volumes'] === null) continue;
+            $tenTru = [];
+            foreach ($tru as $lg) $tenTru[] = preg_replace('/^Đồng hồ\s+/u', '', $byLogger[$lg]['ten_ngan'] ?? $lg);
+            $item['ghi_chu'] = 'Đã trừ ' . implode(', ', $tenTru);
+            $net = [];
+            foreach ($days as $day) {
+                $v = $item['volumes'][$day] ?? ['value' => null, 'partial' => false];
+                $val = $v['value'];
+                $partial = !empty($v['partial']);
+                foreach ($tru as $lg) {
+                    $sub = $volumes[$lg][$day] ?? null;
+                    if ($val === null || $sub === null || $sub['value'] === null) { $val = null; break; }
+                    $val -= $sub['value'];
+                    $partial = $partial || !empty($sub['partial']);
+                }
+                $net[$day] = ['value' => $val === null ? null : round($val, 2), 'partial' => $partial, 'tong' => $v['value']];
+            }
+            $item['volumes'] = $net;
+        }
+        unset($item);
         // Sắp xếp theo cỡ đồng hồ (D40, D50, D80, D100) như file Excel
         usort($stations, function ($a, $b) {
             preg_match('/D(\d+)/', $a['ten'], $ma);
