@@ -54,6 +54,14 @@ $user_id = Yii::$app->user->id;
                                             <span class="nav-main-link-name">Thống kê tài sản</span>
                                         </a>
                                     </li>
+                                    <?php if (\hcmgis\user\services\AuthService::can($user_id, 'quanly.dashboard.san-luong-dong-ho') or Yii::$app->user->identity->is_admin == true) { ?>
+                                    <li class="nav-main-item <?= ($controller->action->id ?? '') === 'san-luong-dong-ho' ? 'active' : '' ?>">
+                                        <a class="nav-main-link" href="<?= Url::to(['/quanly/dashboard/san-luong-dong-ho']) ?>">
+                                            <i class="nav-main-link-icon fa fa-chart-bar"></i>
+                                            <span class="nav-main-link-name">Sản lượng đồng hồ</span>
+                                        </a>
+                                    </li>
+                                    <?php } ?>
                                     <li class="nav-main-heading">Quản trị hệ thống</li>
                                     <?php foreach ($adminSidebar as $navchild) : ?>
                                     <?php if (\hcmgis\user\services\AuthService::can($user_id, $navchild['key']) or Yii::$app->user->identity->is_admin == true) { ?>

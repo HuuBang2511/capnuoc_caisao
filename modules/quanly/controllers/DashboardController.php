@@ -294,6 +294,12 @@ class DashboardController extends QuanlyBaseController
     // SẢN LƯỢNG ĐỒNG HỒ PHÂN VÙNG CÁI SAO (thay khối SCADA Hồ Cốc)
     // ================================================================
 
+    /** Trang riêng: sản lượng 4 đồng hồ phân vùng Cái Sao (dữ liệu lấy qua api-san-luong-dhn) */
+    public function actionSanLuongDongHo()
+    {
+        return $this->render('san-luong-dong-ho');
+    }
+
     /**
      * GET /quanly/dashboard/api-san-luong-dhn?mode=ngay|thang|nam|realtime&from=Y-m-d&to=Y-m-d
      *
