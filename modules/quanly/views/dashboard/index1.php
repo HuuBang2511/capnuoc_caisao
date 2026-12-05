@@ -375,6 +375,34 @@ $this->registerJsFile('https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.um
         .tt-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; margin:0 -1rem; padding:0; }
         .tt-table { font-size:.75rem; min-width:420px; }
     }
+
+    /* ── Bảng thất thoát Cái Sao (theo mẫu Excel) ── */
+    .ttc-wrap { overflow-x:auto; }
+    .ttc-table { border-collapse:collapse; width:100%; font-size:.82rem; white-space:nowrap; }
+    .ttc-table th, .ttc-table td { border:1px solid #cbd5e1; padding:6px 8px; }
+    .ttc-table thead th { background:#f1f5f9; color:#334155; font-weight:700; text-align:center; white-space:normal; line-height:1.25; }
+    .ttc-table thead th.ttc-date { background:#e2e8f0; font-size:.9rem; }
+    .ttc-table thead th.ttc-date.partial { background:#fef3c7; }
+    .ttc-table td { text-align:right; }
+    .ttc-table td.ttc-name { text-align:left; font-weight:600; color:#1e293b; }
+    .ttc-table td.ttc-stt { text-align:center; color:#64748b; }
+    .ttc-in { background:#bae6fd; padding:0 !important; }
+    .ttc-in input { width:100%; min-width:80px; border:0; background:transparent; text-align:right; padding:6px 8px; font:inherit; color:#0c4a6e; font-weight:600; }
+    .ttc-in input:focus { outline:2px solid #0284c7; background:#e0f2fe; }
+    .ttc-in input.dirty { outline:2px dashed #ea580c; outline-offset:-3px; }
+    .ttc-calc { background:#fde68a; color:#422006; }
+    .ttc-calc.na { color:#a16207; text-align:center; }
+    .ttc-calc.neg { color:#b91c1c; }
+    .ttc-total td { font-weight:800; }
+    .ttc-total .ttc-in { background:#7dd3fc; }
+    .ttc-total .ttc-calc { background:#fbbf24; }
+    .tt-legend { display:flex; flex-wrap:wrap; gap:16px; align-items:center; margin-top:10px; font-size:.78rem; color:#475569; }
+    .tt-sw { display:inline-block; width:28px; height:12px; margin-right:6px; vertical-align:middle; border:1px solid #94a3b8; }
+    .tt-sw-input { background:#bae6fd; }
+    .tt-sw-calc { background:#fde68a; }
+    #tt-msg.ok { color:#15803d; font-weight:600; }
+    #tt-msg.err { color:#b91c1c; font-weight:600; }
+    .tt-report-btn:disabled { opacity:.5; cursor:not-allowed; }
 </style>
 
 <div class="container-fluid py-4">
@@ -393,19 +421,26 @@ $this->registerJsFile('https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.um
                 Bảng Theo Dõi Sản Lượng & Thất Thoát Nước
             </h4>
             <div class="tt-controls">
-                <input type="date" id="tt-date-from" class="tt-date-input" title="Từ ngày">
+                <input type="date" id="tt-date-from" class="tt-date-input" title="Từ ngày"
+                    value="<?= date('Y-m-d', strtotime('-2 day')) ?>">
                 <span style="color:#94a3b8;font-size:.75rem;">→</span>
-                <input type="date" id="tt-date-to" class="tt-date-input" title="Đến ngày" value="<?= date('Y-m-d') ?>">
-                <button class="tt-days-btn" onclick="loadTTTableRange()" title="Xem theo ngày chọn">
+                <input type="date" id="tt-date-to" class="tt-date-input" title="Đến ngày"
+                    value="<?= date('Y-m-d', strtotime('-1 day')) ?>" max="<?= date('Y-m-d') ?>">
+                <button class="tt-days-btn" onclick="loadTT()" title="Xem theo ngày chọn">
                     <i class="fa-solid fa-search"></i>
                 </button>
-                <a href="/quanly/nhat-ky/san-luong-dong-ho" class="tt-report-btn green" title="Sản lượng đồng hồ KH">
-                    <i class="fa-solid fa-gauge-high"></i><span>Đồng hồ KH</span>
-                </a>
+                <button class="tt-report-btn green" id="tt-save-btn" onclick="saveTT()" title="Lưu số liệu nhập tay (ô xanh)" disabled>
+                    <i class="fa-solid fa-floppy-disk"></i><span>Lưu</span>
+                </button>
             </div>
         </div>
         <div id="tt-content">
             <div class="tt-loading"><div class="sl-spinner"></div> Đang tải...</div>
+        </div>
+        <div class="tt-legend">
+            <span><i class="tt-sw tt-sw-input"></i>Nhập tay (bấm vào ô để sửa, rồi bấm Lưu)</span>
+            <span><i class="tt-sw tt-sw-calc"></i>Lấy dữ liệu từ 4 đồng hồ IoT, tự tính toán</span>
+            <span id="tt-msg"></span>
         </div>
     </div>
 
@@ -1779,181 +1814,189 @@ document.addEventListener('DOMContentLoaded', function() {
     }, 300000);
 
     // ════════════════════════════════════════════════════════════
-    // BẢNG THẤT THOÁT NƯỚC
+    // BẢNG THEO DÕI SẢN LƯỢNG & THẤT THOÁT NƯỚC - CÁI SAO
+    // Ô xanh : nhập tay (số ĐH khách hàng, sản lượng KH m³/ngày) — lưu DB qua luu-that-thoat
+    // Ô vàng : tự tính từ sản lượng 4 đồng hồ IoT (donghonuocthongminh.vn)
+    //   Thất thoát (m³)        = SL phân vùng − SL khách hàng
+    //   Thất thoát lít/đấu nối = Thất thoát × 1000 / Số ĐH khách hàng
+    //   Tỷ lệ thất thoát (%)   = Thất thoát / SL phân vùng × 100
+    //   Dòng tổng: cộng dồn rồi tính lại theo cùng công thức
     // ════════════════════════════════════════════════════════════
-    window.ttCurrentDays = 7;
-    window.ttMode = 'days';       // 'days' hoặc 'range' — dùng để interval refresh đúng chế độ đang xem
-    window.ttRangeFrom = null;
-    window.ttRangeTo = null;
+    var TT_API  = '<?= Url::to(['/quanly/dashboard/api-that-thoat']) ?>';
+    var TT_SAVE = '<?= Url::to(['/quanly/dashboard/luu-that-thoat']) ?>';
+    var TT_KEYS = [['pv', 1, ''], ['tt', 1, ''], ['lit', 0, ''], ['tl', 2, '%']]; // [chỉ tiêu, số lẻ, hậu tố]
+    var ttData  = null;
 
-    window.loadTTTable = function(days, btn) {
-        window.ttCurrentDays = days;
-        window.ttMode = 'days';
-        document.querySelectorAll('.tt-days-btn').forEach(function(b){ b.classList.remove('active'); });
-        if (btn && btn.classList.contains('tt-days-btn')) btn.classList.add('active');
-        document.getElementById('tt-content').innerHTML = '<div class="tt-loading"><div class="sl-spinner"></div> Đang tải...</div>';
-
-        fetch(IOT_BASE + '?action=sanluong&loai=thatthoat&key=' + IOT_KEY)
-            .then(function(r){ return r.json(); })
-            .then(function(data) {
-                if (!data.days || !data.days.length) {
-                    document.getElementById('tt-content').innerHTML = '<div class="tt-loading" style="color:#3d5a78;">Chưa có dữ liệu</div>';
-                    return;
-                }
-                var rows = data.days.slice(-(days+1)); // N ngày trước + hôm nay = N+1 cột — khớp cách tính của san-luong-dong-ho (tu_ngay = today-N, den_ngay = today)
-                renderTTRows(rows, days);
-                // Auto scroll về cột phải nhất (ngày mới nhất) — cho mobile
-                setTimeout(function() {
-                    var wrap = document.querySelector('#tt-content .tt-scroll-wrap');
-                    if (!wrap) wrap = document.querySelector('#tt-content table');
-                    if (wrap && wrap.parentElement) wrap.parentElement.scrollLeft = wrap.parentElement.scrollWidth;
-                }, 50);
-            })
-            .catch(function() {
-                document.getElementById('tt-content').innerHTML = '<div class="tt-loading" style="color:#f64e60;"><i class="fa-solid fa-circle-exclamation me-2"></i>Không kết nối được SCADA server</div>';
-            });
-    };
-
-    window.loadTTTableRange = function() {
-        var from = document.getElementById('tt-date-from').value;
-        var to   = document.getElementById('tt-date-to').value;
-        if (!from || !to) { alert('Vui lòng chọn đủ từ ngày và đến ngày'); return; }
-        if (from > to)    { alert('Từ ngày phải nhỏ hơn đến ngày'); return; }
-        window.ttMode      = 'range';
-        window.ttRangeFrom = from;
-        window.ttRangeTo   = to;
-        document.querySelectorAll('.tt-days-btn').forEach(function(b){ b.classList.remove('active'); });
-        document.getElementById('tt-content').innerHTML = '<div class="tt-loading"><div class="sl-spinner"></div> Đang tải...</div>';
-
-        var daysNeeded = Math.ceil((new Date() - new Date(from)) / 86400000) + 2;
-daysNeeded = Math.max(35, Math.min(daysNeeded, 90));
-fetch(IOT_BASE + '?action=sanluong&loai=thatthoat&so_ngay=' + daysNeeded + '&key=' + IOT_KEY)
-            .then(function(r){ return r.json(); })
-            .then(function(data) {
-                if (!data.days || !data.days.length) {
-                    document.getElementById('tt-content').innerHTML = '<div class="tt-loading" style="color:#3d5a78;">Chưa có dữ liệu</div>';
-                    return;
-                }
-                var filtered = data.days.filter(function(d) {
-                    if (!d.ngay) return false;
-                    var iso = d.ngay;
-                    if (d.ngay.indexOf('/') !== -1) {
-                        var p = d.ngay.split('/');
-                        iso = p[2] + '-' + p[1] + '-' + p[0];
-                    }
-                    return iso >= from && iso <= to;
-                });
-                if (!filtered.length) {
-                    document.getElementById('tt-content').innerHTML = '<div class="tt-loading" style="color:#3d5a78;">Không có dữ liệu trong khoảng này</div>';
-                    return;
-                }
-                renderTTRows(filtered, filtered.length);
-            })
-            .catch(function() {
-                document.getElementById('tt-content').innerHTML = '<div class="tt-loading" style="color:#f64e60;"><i class="fa-solid fa-circle-exclamation me-2"></i>Không kết nối được SCADA server</div>';
-            });
-    };
-
-    function renderTTRows(rows, days) {
-        var today    = new Date();
-        var todayStr = today.toLocaleDateString('vi-VN', {day:'2-digit',month:'2-digit',year:'numeric'}).replace(/\//g,'/');
-        var todayIso = today.toISOString().slice(0, 10); // YYYY-MM-DD — loai khoi tinh TB
-
-        // rowsForAvg: bo ngay hom nay vi chua chot, tinh vao se sai TB
-        var rowsForAvg   = rows.filter(function(d){ return d.ngay !== todayIso; });
-        var validRows    = rowsForAvg.filter(function(d){ return d.ti_le !== null && d.ti_le !== undefined && d.nuoc_cap > 0 && d.nuoc_kh > 0; });
-        var sumRaw       = rowsForAvg.reduce(function(s,d){ return s+(d.nuoc_tho||0); }, 0);
-        var sumCap       = rowsForAvg.reduce(function(s,d){ return s+(d.nuoc_cap||0); }, 0);
-        var sumKH        = validRows.reduce(function(s,d){ return s+(d.nuoc_kh||0); }, 0);
-        var sumNRW       = validRows.reduce(function(s,d){ return s+(d.that_thoat||0); }, 0);
-        var sumCapValid  = validRows.reduce(function(s,d){ return s+(d.nuoc_cap||0); }, 0);
-        var avgTL        = sumCapValid > 0 ? sumNRW / sumCapValid * 100 : 0;
-
-        var sumHeadCols =
-            '<th style="background:rgba(54,153,255,.12);color:#7ab8ff;white-space:nowrap;text-align:center;">Tổng<br><small style="font-size:.65rem;opacity:.7;">' + days + ' ngày</small></th>' +
-            '<th style="background:rgba(54,153,255,.08);color:#5a9fd4;white-space:nowrap;text-align:center;">TB / ngày</th>';
-
-        var headCols = rows.map(function(d, i) {
-            var isToday = d.ngay === todayStr || i === rows.length - 1;
-            return '<th class="' + (isToday?'tt-today-head':'') + '">' + d.ngay + '</th>';
-        }).join('');
-
-        var ROWS_DEF = [
-            { key:'nuoc_tho',   label:'Sản lượng nước thô (m³)',    cls:'tt-row-raw', valCls:'val-raw', sum:sumRaw },
-            { key:'nuoc_cap',   label:'Nước sạch cấp ra mạng (m³)', cls:'tt-row-cap', valCls:'val-cap', sum:sumCap },
-            { key:'nuoc_kh',    label:'Sản lượng khách hàng (m³)',  cls:'tt-row-kh',  valCls:'val-kh',  sum:sumKH  },
-            { key:'that_thoat', label:'Lượng nước thất thoát (m³)', cls:'tt-row-nrw', valCls:'val-nrw', sum:sumNRW },
-            { key:'ti_le',      label:'Tỷ lệ thất thoát (%)',       cls:'tt-row-tl',  valCls:null,      sum:null   },
-        ];
-
-        var bodyRows = '';
-        ROWS_DEF.forEach(function(row) {
-            var cells = rows.map(function(d, i) {
-                var isToday = i === rows.length - 1;
-                var val = d[row.key];
-                var hasNote = d.note && row.key === 'ti_le';
-                var disp;
-                if (row.key === 'ti_le') {
-                    if (hasNote) {
-                        disp = '<span style="color:#4d6d8a;font-size:.72rem;font-style:italic;">' + d.note + '</span>';
-                    } else if (val === null || val === undefined) {
-                        disp = '<span style="color:#3d5a78;font-size:.75rem;">—</span>';
-                    } else {
-                        var cls  = val<15?'val-tl-ok': val<=20?'val-tl-warn':'val-tl-bad';
-                        var icon = val<15?'↓': val<=20?'→':'↑';
-                        disp = '<span class="val-tl ' + cls + '">' + icon + ' ' + val.toFixed(2) + '%</span>';
-                    }
-                } else {
-                    disp = (val > 0) ? val.toLocaleString('vi-VN') : '—';
-                }
-                var style = (d.note && row.key !== 'ti_le') ? 'opacity:.5;' : '';
-                return '<td class="' + (isToday?'tt-today ':'')+  (row.valCls||'') + '" style="' + style + '">' + disp + '</td>';
-            }).join('');
-
-            var sumCell;
-            if (row.key === 'ti_le') {
-                if (validRows.length > 0) {
-                    var tlCls  = avgTL<15?'val-tl-ok': avgTL<=20?'val-tl-warn':'val-tl-bad';
-                    var note2  = validRows.length < rows.length ? '<br><small style="opacity:.55;font-size:.65rem">' + validRows.length + '/' + rows.length + ' ngày hợp lệ</small>' : '';
-                    sumCell = '<td class="tt-sum-col" style="text-align:center;">—</td>' +
-                              '<td class="tt-sum-col" style="text-align:center;background:rgba(54,153,255,.06)"><span class="val-tl ' + tlCls + '">' + avgTL.toFixed(2) + '%</span>' + note2 + '</td>';
-                } else {
-                    sumCell = '<td class="tt-sum-col" style="color:#3d5a78;text-align:center;">—</td><td class="tt-sum-col" style="color:#3d5a78;text-align:center;background:rgba(54,153,255,.06)">—</td>';
-                }
-            } else {
-                var sumVal = (row.key==='nuoc_kh'||row.key==='that_thoat') ? (row.key==='nuoc_kh'?sumKH:sumNRW) : (row.sum||0);
-                var cntForAvg = (row.key==='nuoc_kh'||row.key==='that_thoat')
-                    ? validRows.length
-                    : rowsForAvg.filter(function(d){ return (d[row.key]||0)>0; }).length;
-                var tbVal = cntForAvg > 0 ? sumVal / cntForAvg : 0;
-                var fmtInt = function(v){ return v>0 ? Math.round(v).toLocaleString('vi-VN') : '—'; };
-                sumCell = '<td class="tt-sum-col ' + (row.valCls||'') + '">' + fmtInt(sumVal) + '</td>' +
-                          '<td class="tt-sum-col ' + (row.valCls||'') + '" style="background:rgba(54,153,255,.06)">' + fmtInt(tbVal) + '</td>';
-            }
-            bodyRows += '<tr class="' + row.cls + '"><td>' + row.label + '</td>' + sumCell + cells + '</tr>';
-        });
-
-        document.getElementById('tt-content').innerHTML =
-            '<div class="tt-wrap"><table class="tt-table">' +
-                '<thead><tr>' +
-                    '<th style="min-width:220px;text-align:left;">Chỉ tiêu</th>' +
-                    sumHeadCols + headCols +
-                '</tr></thead>' +
-                '<tbody>' + bodyRows + '</tbody>' +
-            '</table></div>';
+    function ttNum(v, frac) {
+        return Number(v).toLocaleString('vi-VN', { maximumFractionDigits: frac });
+    }
+    function ttDateVN(iso) { var p = iso.split('-'); return p[2] + '/' + p[1] + '/' + p[0]; }
+    function ttEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }
+    function ttMsg(text, cls) {
+        var el = document.getElementById('tt-msg');
+        el.textContent = text || ''; el.className = cls || '';
+    }
+    function ttInputVal(el) {
+        var s = String(el.value).trim().replace(',', '.');
+        if (s === '') return null;
+        var n = parseFloat(s);
+        return isNaN(n) ? null : n;
+    }
+    // Ghi giá trị vào 1 ô vàng
+    function ttSet(td, v, frac, suffix) {
+        if (v === null || v === undefined || isNaN(v)) {
+            td.textContent = '—'; td.className = 'ttc-calc na';
+        } else {
+            td.textContent = ttNum(v, frac) + suffix; td.className = 'ttc-calc' + (v < 0 ? ' neg' : '');
+        }
+    }
+    // Chỉ tiêu 1 ngày: pv = SL phân vùng, slKH = SL khách hàng, soDH = số đồng hồ KH
+    function ttCalc(pv, slKH, soDH) {
+        var r = { pv: pv, tt: null, lit: null, tl: null };
+        if (pv === null || pv === undefined || slKH === null) return r;
+        r.tt  = pv - slKH;
+        r.lit = soDH ? r.tt * 1000 / soDH : null;
+        r.tl  = pv > 0 ? r.tt / pv * 100 : null;
+        return r;
     }
 
-    loadTTTable(7, null);
+    window.loadTT = function() {
+        var from = document.getElementById('tt-date-from').value;
+        var to   = document.getElementById('tt-date-to').value;
+        if (from && to && from > to) { alert('Từ ngày phải nhỏ hơn hoặc bằng đến ngày'); return; }
+        document.getElementById('tt-content').innerHTML = '<div class="tt-loading"><div class="sl-spinner"></div> Đang tải số liệu đồng hồ...</div>';
+        document.getElementById('tt-save-btn').disabled = true;
+        ttMsg('');
+        fetch(TT_API + '?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to), { credentials: 'same-origin' })
+            .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+            .then(function(data) {
+                ttData = data;
+                document.getElementById('tt-date-from').value = data.from;
+                document.getElementById('tt-date-to').value = data.to;
+                renderTT();
+                if (!data.db_ready) ttMsg('Chưa tạo bảng lưu số liệu nhập tay — chạy file sql/dhn_thatthoat_dongho.sql', 'err');
+            })
+            .catch(function(err) {
+                document.getElementById('tt-content').innerHTML = '<div class="tt-loading" style="color:#f64e60;"><i class="fa-solid fa-circle-exclamation me-2"></i>Không tải được số liệu (' + ttEsc(err.message) + ')</div>';
+            });
+    };
 
-    setInterval(function() {
-        if (!document.hidden) {
-            if (window.ttMode === 'range' && window.ttRangeFrom && window.ttRangeTo) {
-                window.loadTTTableRange();
-            } else if (window.ttCurrentDays) {
-                window.loadTTTable(window.ttCurrentDays, null);
-            }
-        }
-    }, 300000);
+    function renderTT() {
+        var d = ttData, days = d.days;
+        var calcCells = days.map(function(day) {
+            return TT_KEYS.map(function(k) { return '<td class="ttc-calc" data-day="' + day + '" data-k="' + k[0] + '"></td>'; }).join('');
+        }).join('');
+
+        var head1 = '<tr><th rowspan="2">STT</th><th rowspan="2">ĐỒNG HỒ</th>' +
+            '<th rowspan="2">SỐ ĐỒNG HỒ<br>KHÁCH HÀNG</th><th rowspan="2">SẢN LƯỢNG<br>KH m³/ngày</th>';
+        var head2 = '<tr>';
+        days.forEach(function(day) {
+            var partial = d.stations.some(function(s) { return s.volumes && s.volumes[day] && s.volumes[day].partial; });
+            head1 += '<th colspan="4" class="ttc-date' + (partial ? ' partial' : '') + '">' + ttDateVN(day) +
+                     (partial ? ' <small>(chưa hết ngày)</small>' : '') + '</th>';
+            head2 += '<th>SẢN LƯỢNG ĐH<br>phân vùng<br>m³/ngày</th><th>Lượng nước<br>thất thoát<br>m³/ngày</th>' +
+                     '<th>Thất thoát<br>trên đấu nối<br>lít/đấu nối/ngày</th><th>Tỷ lệ<br>thất thoát<br>nước ngày %</th>';
+        });
+        head1 += '</tr>'; head2 += '</tr>';
+
+        var body = '';
+        d.stations.forEach(function(s, i) {
+            body += '<tr data-logger="' + ttEsc(s.logger) + '">' +
+                '<td class="ttc-stt">' + (i + 1) + '</td>' +
+                '<td class="ttc-name" title="' + ttEsc(s.ten_day_du) + (s.error ? ' — ' + ttEsc(s.error) : '') + '">' + ttEsc(s.ten) +
+                    (s.error ? ' <i class="fa-solid fa-triangle-exclamation" style="color:#dc2626"></i>' : '') + '</td>' +
+                '<td class="ttc-in"><input type="number" min="0" step="1" data-f="so_dongho_kh" value="' + (s.so_dongho_kh ?? '') + '"></td>' +
+                '<td class="ttc-in"><input type="number" min="0" step="0.1" data-f="san_luong_kh" value="' + (s.san_luong_kh ?? '') + '"></td>' +
+                calcCells + '</tr>';
+        });
+        body += '<tr class="ttc-total"><td class="ttc-stt">' + (d.stations.length + 1) + '</td><td class="ttc-name">Tổng Cái Sao</td>' +
+                '<td class="ttc-in" style="text-align:right;padding:6px 8px !important;" data-sum="dh"></td>' +
+                '<td class="ttc-in" style="text-align:right;padding:6px 8px !important;" data-sum="sl"></td>' +
+                calcCells + '</tr>';
+
+        var box = document.getElementById('tt-content');
+        box.innerHTML = '<div class="ttc-wrap"><table class="ttc-table"><thead>' + head1 + head2 + '</thead><tbody>' + body + '</tbody></table></div>';
+
+        box.querySelectorAll('.ttc-in input').forEach(function(inp) {
+            inp.addEventListener('input', function() {
+                inp.classList.add('dirty');
+                document.getElementById('tt-save-btn').disabled = !ttData.db_ready;
+                if (ttData.db_ready) ttMsg('Có thay đổi chưa lưu (viền cam) — bấm Lưu', '');
+                recalcTT();
+            });
+        });
+        recalcTT();
+    }
+
+    // Tính lại toàn bộ ô vàng theo giá trị ô xanh hiện tại
+    function recalcTT() {
+        var box = document.getElementById('tt-content');
+        var days = ttData.days;
+        var rows = ttData.stations.map(function(s) {
+            var tr = box.querySelector('tr[data-logger="' + s.logger + '"]');
+            return {
+                s: s, tr: tr,
+                soDH: ttInputVal(tr.querySelector('input[data-f="so_dongho_kh"]')),
+                slKH: ttInputVal(tr.querySelector('input[data-f="san_luong_kh"]'))
+            };
+        });
+
+        var sumDH = 0, sumSL = 0, allDH = true, allSL = true;
+        rows.forEach(function(r) {
+            if (r.soDH === null) allDH = false; else sumDH += r.soDH;
+            if (r.slKH === null) allSL = false; else sumSL += r.slKH;
+        });
+        var totalTr = box.querySelector('tr.ttc-total');
+        totalTr.querySelector('[data-sum="dh"]').textContent = ttNum(sumDH, 0);
+        totalTr.querySelector('[data-sum="sl"]').textContent = ttNum(sumSL, 1);
+
+        days.forEach(function(day) {
+            var tPV = 0, okPV = true;
+            rows.forEach(function(r) {
+                var vol = r.s.volumes && r.s.volumes[day] ? r.s.volumes[day].value : null;
+                var c = ttCalc(vol, r.slKH, r.soDH);
+                TT_KEYS.forEach(function(k) {
+                    ttSet(r.tr.querySelector('td[data-day="' + day + '"][data-k="' + k[0] + '"]'), c[k[0]], k[1], k[2]);
+                });
+                if (vol === null || vol === undefined) okPV = false; else tPV += vol;
+            });
+            // Dòng tổng chỉ tính khi đủ số liệu cả 4 đồng hồ, tránh ra tỷ lệ sai do thiếu
+            var tot = (okPV && allSL) ? ttCalc(tPV, sumSL, allDH ? sumDH : null) : { pv: okPV ? tPV : null, tt: null, lit: null, tl: null };
+            TT_KEYS.forEach(function(k) {
+                ttSet(totalTr.querySelector('td[data-day="' + day + '"][data-k="' + k[0] + '"]'), tot[k[0]], k[1], k[2]);
+            });
+        });
+    }
+
+    window.saveTT = function() {
+        if (!ttData || !ttData.db_ready) return;
+        var rows = [];
+        document.querySelectorAll('#tt-content tr[data-logger]').forEach(function(tr) {
+            rows.push({
+                logger: tr.getAttribute('data-logger'),
+                so_dongho_kh: ttInputVal(tr.querySelector('input[data-f="so_dongho_kh"]')),
+                san_luong_kh: ttInputVal(tr.querySelector('input[data-f="san_luong_kh"]'))
+            });
+        });
+        var btn = document.getElementById('tt-save-btn');
+        btn.disabled = true;
+        ttMsg('Đang lưu...', '');
+        var csrf = document.querySelector('meta[name="csrf-token"]');
+        fetch(TT_SAVE, {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf ? csrf.content : '' },
+            body: JSON.stringify({ rows: rows })
+        })
+            .then(function(r) { return r.json().then(function(j) { return { ok: r.ok, j: j }; }); })
+            .then(function(res) {
+                if (!res.ok || !res.j.success) throw new Error(res.j.msg || 'Lỗi lưu');
+                document.querySelectorAll('#tt-content .ttc-in input.dirty').forEach(function(i) { i.classList.remove('dirty'); });
+                ttMsg('Đã lưu', 'ok');
+            })
+            .catch(function(err) { btn.disabled = false; ttMsg('Không lưu được: ' + err.message, 'err'); });
+    };
+
+    loadTT();
 
 });
 </script>

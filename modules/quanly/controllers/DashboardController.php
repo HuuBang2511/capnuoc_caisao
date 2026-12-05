@@ -24,6 +24,8 @@ use app\modules\quanly\models\danhmuc\DmTinhtrang;
 use app\modules\quanly\models\danhmuc\DmLoaiham;
 use app\modules\quanly\models\danhmuc\DmLoaimoinoi;
 
+use app\modules\quanly\components\DongHoNuocApi;
+
 use Yii;
 use yii\helpers\Url;
 
@@ -206,6 +208,141 @@ class DashboardController extends QuanlyBaseController
             'recentIncidents' => $recentIncidents
         ]);
     }
+    // ================================================================
+    // BẢNG THEO DÕI SẢN LƯỢNG & THẤT THOÁT NƯỚC - CÁI SAO
+    // Sản lượng phân vùng lấy từ đồng hồ IoT (donghonuocthongminh.vn),
+    // số ĐH khách hàng + sản lượng KH nhập tay (bảng dhn_thatthoat_dongho, xem sql/dhn_thatthoat_dongho.sql).
+    // Các chỉ tiêu thất thoát được tính ở phía trình duyệt để sửa ô nhập tay là thấy ngay.
+    // ================================================================
+
+    const TT_TABLE = 'dhn_thatthoat_dongho';
+
+    /**
+     * GET /quanly/dashboard/api-that-thoat?from=Y-m-d&to=Y-m-d
+     * → {db_ready, days:[Y-m-d], stations:[{logger, ten, so_dongho_kh, san_luong_kh, volumes:{ngay:{value,partial}}, error?}]}
+     */
+    public function actionApiThatThoat($from = null, $to = null)
+    {
+        Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+
+        $tz = DongHoNuocApi::timezone();
+        $today = new \DateTime('today', $tz);
+        $isDate = function ($s) { return is_string($s) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $s); };
+        $to = $isDate($to) ? $to : (clone $today)->modify('-1 day')->format('Y-m-d');
+        $from = $isDate($from) ? $from : (new \DateTime($to, $tz))->modify('-1 day')->format('Y-m-d');
+        if ($from > $to) [$from, $to] = [$to, $from];
+        // Giới hạn 31 ngày, không lấy ngày tương lai
+        if ($to > $today->format('Y-m-d')) $to = $today->format('Y-m-d');
+        $minFrom = (new \DateTime($to, $tz))->modify('-30 day')->format('Y-m-d');
+        if ($from < $minFrom) $from = $minFrom;
+
+        $manual = $this->ttManualValues();
+        $dbReady = $manual !== null;
+
+        // Sản lượng IoT: cache 5 phút theo khoảng ngày
+        $volumes = Yii::$app->cache->getOrSet('dhn_tt_' . $from . '_' . $to, function () use ($from, $to) {
+            $res = [];
+            foreach (DongHoNuocApi::stations() as $st) {
+                try {
+                    $res[$st['logger']] = DongHoNuocApi::dailyVolumes($st['customer_id'], $from, $to);
+                } catch (\Throwable $e) {
+                    Yii::warning('DHN that thoat ' . $st['logger'] . ': ' . $e->getMessage(), __METHOD__);
+                    $res[$st['logger']] = null;
+                }
+            }
+            return $res;
+        }, 300);
+
+        $days = [];
+        for ($d = new \DateTime($from, $tz); $d->format('Y-m-d') <= $to; $d->modify('+1 day')) {
+            $days[] = $d->format('Y-m-d');
+        }
+
+        $stations = [];
+        foreach (DongHoNuocApi::stations() as $st) {
+            $m = $manual[$st['logger']] ?? [];
+            $item = [
+                'logger' => $st['logger'],
+                'ten' => $st['ten_ngan'] ?? $st['ten'],
+                'ten_day_du' => $st['ten'],
+                'so_dongho_kh' => isset($m['so_dongho_kh']) ? (int)$m['so_dongho_kh'] : null,
+                'san_luong_kh' => isset($m['san_luong_kh']) ? (float)$m['san_luong_kh'] : null,
+                'volumes' => $volumes[$st['logger']] ?? null,
+            ];
+            if ($item['volumes'] === null) $item['error'] = 'Không lấy được dữ liệu đồng hồ';
+            $stations[] = $item;
+        }
+        // Sắp xếp theo cỡ đồng hồ (D40, D50, D80, D100) như file Excel
+        usort($stations, function ($a, $b) {
+            preg_match('/D(\d+)/', $a['ten'], $ma);
+            preg_match('/D(\d+)/', $b['ten'], $mb);
+            return ((int)($ma[1] ?? 0)) <=> ((int)($mb[1] ?? 0));
+        });
+
+        return ['db_ready' => $dbReady, 'from' => $from, 'to' => $to, 'days' => $days, 'stations' => $stations];
+    }
+
+    /**
+     * POST /quanly/dashboard/luu-that-thoat
+     * Body JSON: {rows:[{logger, so_dongho_kh, san_luong_kh}]}
+     */
+    public function actionLuuThatThoat()
+    {
+        Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+        if (!Yii::$app->request->isPost) {
+            Yii::$app->response->statusCode = 405;
+            return ['success' => false, 'msg' => 'Method not allowed'];
+        }
+        if ($this->ttManualValues() === null) {
+            Yii::$app->response->statusCode = 500;
+            return ['success' => false, 'msg' => 'Chưa tạo bảng ' . self::TT_TABLE . ' (chạy file sql/dhn_thatthoat_dongho.sql)'];
+        }
+
+        $rows = Yii::$app->request->getBodyParam('rows', []);
+        $validLoggers = array_column(DongHoNuocApi::stations(), 'logger');
+        $toNum = function ($v, $int) {
+            if ($v === null || $v === '') return null;
+            if (!is_numeric($v) || $v < 0) throw new \InvalidArgumentException('Giá trị phải là số không âm');
+            return $int ? (int)round($v) : round((float)$v, 2);
+        };
+
+        $db = Yii::$app->db;
+        $tx = $db->beginTransaction();
+        try {
+            foreach ((array)$rows as $r) {
+                $logger = $r['logger'] ?? '';
+                if (!in_array($logger, $validLoggers, true)) continue;
+                $db->createCommand()->upsert(self::TT_TABLE, [
+                    'logger' => $logger,
+                    'so_dongho_kh' => $toNum($r['so_dongho_kh'] ?? null, true),
+                    'san_luong_kh' => $toNum($r['san_luong_kh'] ?? null, false),
+                    'updated_at' => date('Y-m-d H:i:s'),
+                    'updated_by' => Yii::$app->user->id,
+                ])->execute();
+            }
+            $tx->commit();
+        } catch (\InvalidArgumentException $e) {
+            $tx->rollBack();
+            Yii::$app->response->statusCode = 400;
+            return ['success' => false, 'msg' => $e->getMessage()];
+        } catch (\Throwable $e) {
+            $tx->rollBack();
+            Yii::error('Luu that thoat: ' . $e->getMessage(), __METHOD__);
+            Yii::$app->response->statusCode = 500;
+            return ['success' => false, 'msg' => 'Lỗi lưu dữ liệu'];
+        }
+        return ['success' => true];
+    }
+
+    /** Số liệu nhập tay theo logger; null nếu bảng chưa được tạo */
+    private function ttManualValues()
+    {
+        $db = Yii::$app->db;
+        if ($db->getTableSchema(self::TT_TABLE, true) === null) return null;
+        $rows = $db->createCommand('SELECT logger, so_dongho_kh, san_luong_kh FROM ' . self::TT_TABLE)->queryAll();
+        return array_column($rows, null, 'logger');
+    }
+
     /**
      * actionApiRtCustom — GET: tra ve config, POST: luu/xoa
      * Route: /quanly/dashboard/api-rt-custom

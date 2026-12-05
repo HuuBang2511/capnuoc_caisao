@@ -849,6 +849,10 @@ $this->beginPage();
                             ['id' => 'cocmoc', 'layer' => 'capnuoc_caisao:network_cocmoc', 'label' => 'Cọc mốc', 'checked' => false, 'z' => 30],
                             ['id' => 'suco', 'layer' => 'capnuoc_caisao:network_suco', 'label' => 'Điểm sự cố', 'checked' => true, 'z' => 40],
                         ],
+                        'Môi Trường' => [
+                            // Lop anh raster (GeoTIFF): nam duoi mang luoi, co the chinh do mo, khong click/tai WFS
+                            ['id' => 'nhiemman_25', 'layer' => 'capnuoc_caisao:nhiemman_25', 'label' => 'Bản đồ nhiễm mặn', 'checked' => false, 'z' => 2, 'raster' => true, 'opacity' => 0.6],
+                        ],
                     ];
                     foreach ($layerGroups as $gname => $layers):
                         $gid = 'lg-' . md5($gname);
@@ -862,9 +866,18 @@ $this->beginPage();
                                 <?php foreach ($layers as $l): ?>
                                     <div class="chk-row">
                                         <input type="checkbox" class="wms-chk" id="<?= $l['id'] ?>" data-layer="<?= $l['layer'] ?>"
-                                            data-label="<?= $l['label'] ?>" data-z="<?= $l['z'] ?>" <?= $l['checked'] ? 'checked' : '' ?>>
+                                            data-label="<?= $l['label'] ?>" data-z="<?= $l['z'] ?>"
+                                            <?= !empty($l['raster']) ? 'data-raster="1" data-opacity="' . $l['opacity'] . '"' : '' ?>
+                                            <?= $l['checked'] ? 'checked' : '' ?>>
                                         <label for="<?= $l['id'] ?>"><?= $l['label'] ?></label>
                                     </div>
+                                    <?php if (!empty($l['raster'])): ?>
+                                        <div class="chk-row" style="padding-left:24px;gap:8px;font-size:.75rem;color:#6c757d;">
+                                            <span>Độ mờ</span>
+                                            <input type="range" class="form-range raster-opacity" data-layer="<?= $l['layer'] ?>"
+                                                min="0" max="1" step="0.05" value="<?= $l['opacity'] ?>" style="flex:1;">
+                                        </div>
+                                    <?php endif; ?>
                                 <?php endforeach; ?>
                             </div>
                         </div>
@@ -1122,6 +1135,9 @@ $this->beginPage();
         const DHN_HISTORY = '<?= Url::to(['/quanly/map/dhn-history']) ?>';
         const defaultCenter = [10.737202, 106.915000];
         const defaultZoom = 14;
+        // Zoom toi da cua ban do: lop WMS (ong, van...) do GeoServer ve theo tung muc nen van net;
+        // ban do nen chi co anh toi maxNativeZoom, phong sau hon thi Leaflet keo gian anh nen
+        const MAX_ZOOM = 25;
 
         // ================================================================
         // FILTER CONFIG (dựa trên schema thực)
@@ -1270,7 +1286,7 @@ $this->beginPage();
         // MAP
         // ================================================================
         function initMap() {
-            map = L.map('map', { zoomControl: false, attributionControl: false }).setView(defaultCenter, defaultZoom);
+            map = L.map('map', { zoomControl: false, attributionControl: false, maxZoom: MAX_ZOOM }).setView(defaultCenter, defaultZoom);
             L.control.zoom({ position: 'bottomright' }).addTo(map);
             L.control.scale({ imperial: false, position: 'bottomright' }).addTo(map);
             setBasemap('google_road');
@@ -1281,12 +1297,12 @@ $this->beginPage();
             if (window._basemap) map.removeLayer(window._basemap);
             let layer;
             if (t === 'hocau_base') {
-                layer = L.tileLayer(GEO_WMTS + '?service=WMTS&request=GetTile&version=1.0.0&layer=capnuoc_caisao:base_thuadat&style=&tilematrixset=EPSG:900913&format=image/png&tilematrix=EPSG:900913:{z}&tilerow={y}&tilecol={x}', { maxZoom: 22 });
+                layer = L.tileLayer(GEO_WMTS + '?service=WMTS&request=GetTile&version=1.0.0&layer=capnuoc_caisao:base_thuadat&style=&tilematrixset=EPSG:900913&format=image/png&tilematrix=EPSG:900913:{z}&tilerow={y}&tilecol={x}', { maxZoom: MAX_ZOOM, maxNativeZoom: 21 });
             } else if (t.startsWith('google')) {
                 const s = t === 'google_satellite' ? 's,h' : 'm';
-                layer = L.tileLayer(`https://{s}.google.com/vt/lyrs=${s}&x={x}&y={y}&z={z}`, { maxZoom: 22, subdomains: ['mt0', 'mt1', 'mt2', 'mt3'] });
+                layer = L.tileLayer(`https://{s}.google.com/vt/lyrs=${s}&x={x}&y={y}&z={z}`, { maxZoom: MAX_ZOOM, maxNativeZoom: 21, subdomains: ['mt0', 'mt1', 'mt2', 'mt3'] });
             } else if (t === 'osm') {
-                layer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 });
+                layer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: MAX_ZOOM, maxNativeZoom: 19 });
             }
             if (layer && t !== 'none') { layer.addTo(map); layer.bringToBack(); window._basemap = layer; }
         }
@@ -1301,10 +1317,15 @@ $this->beginPage();
             document.querySelectorAll('.wms-chk').forEach(chk => {
                 const name = chk.dataset.layer, z = parseInt(chk.dataset.z) || 10;
                 const minZ = LAYER_MIN_ZOOM[name] || 1;
-                const layer = L.tileLayer.wms(GEO_WMS, { layers: name, format: 'image/png', transparent: true, version: '1.1.0', tiled: true, maxZoom: 22, minZoom: minZ, zIndex: z });
+                const opacity = chk.dataset.raster ? parseFloat(chk.dataset.opacity) || 0.6 : 1;
+                const layer = L.tileLayer.wms(GEO_WMS, { layers: name, format: 'image/png', transparent: true, version: '1.1.0', tiled: true, maxZoom: MAX_ZOOM, minZoom: minZ, zIndex: z, opacity });
                 wmsLayers[name] = layer;
                 if (chk.checked) layer.addTo(map);
                 chk.addEventListener('change', function () { this.checked ? layer.addTo(map) : map.removeLayer(layer); updateLegend(); });
+            });
+            // Thanh chinh do mo cho lop raster (nhiem man...)
+            document.querySelectorAll('.raster-opacity').forEach(r => {
+                r.addEventListener('input', function () { wmsLayers[this.dataset.layer]?.setOpacity(parseFloat(this.value)); });
             });
             updateLegend();
         }
@@ -1639,7 +1660,10 @@ $this->beginPage();
         }
 
         function onMapClick(e) {
-            const active = Array.from(document.querySelectorAll('.wms-chk:checked')).map(c => c.dataset.layer);
+            const checked = Array.from(document.querySelectorAll('.wms-chk:checked'));
+            const active = checked.map(c => c.dataset.layer);
+            const rasterLabel = {};
+            checked.filter(c => c.dataset.raster).forEach(c => rasterLabel[c.dataset.layer] = c.dataset.label);
             if (!active.length) return;
             document.body.style.cursor = 'wait';
 
@@ -1663,7 +1687,14 @@ $this->beginPage();
                 return fetch(GEO_WMS + L.Util.getParamString(p, GEO_WMS, true))
                     .then(r => r.text())
                     .then(txt => {
-                        try { return JSON.parse(txt).features || []; }
+                        try {
+                            const feats = JSON.parse(txt).features || [];
+                            if (!rasterLabel[name]) return feats;
+                            // Lop raster: chi lay pixel co gia tri (NoData tra ve null)
+                            return feats
+                                .filter(f => f.properties && f.properties.GRAY_INDEX != null)
+                                .map(f => ({ ...f, _raster: true, _label: rasterLabel[name] }));
+                        }
                         catch (_) { console.warn('GetFeatureInfo lỗi ở lớp', name, txt.slice(0, 300)); return []; }
                     })
                     .catch(err => { console.warn('GetFeatureInfo lỗi ở lớp', name, err); return []; });
@@ -1687,7 +1718,36 @@ $this->beginPage();
         }
 
         // Popup chi tiet 1 doi tuong
+        // Phan cap do man (‰) cho lop nhiem man
+        function salinityLevel(v) {
+            if (v < 1) return { text: 'Nước ngọt (< 1‰)', color: '#16a34a' };
+            if (v < 4) return { text: 'Nhiễm mặn nhẹ (1 – 4‰)', color: '#ca8a04' };
+            return { text: 'Nhiễm mặn (≥ 4‰)', color: '#dc2626' };
+        }
+
+        function showRasterPopup(latlng, f) {
+            const v = parseFloat(f.properties.GRAY_INDEX);
+            const lv = salinityLevel(v);
+            const td = 'padding:6px 12px;font-size:.82rem;border-bottom:1px solid #f3f3f3;';
+            L.popup({ maxWidth: 300 })
+                .setLatLng(latlng)
+                .setContent(`
+        <div class="pp-head"><i class="fa-solid fa-droplet me-1"></i>${esc(f._label)}</div>
+        <div class="pp-body">
+            <table style="width:100%;border-collapse:collapse;">
+                <tr><td style="${td}font-weight:600;color:#555;background:#fafafa;">Độ mặn</td>
+                    <td style="${td}font-weight:700;font-size:.95rem;">${v.toFixed(2)} ‰</td></tr>
+                <tr><td style="${td}font-weight:600;color:#555;background:#fafafa;">Mức độ</td>
+                    <td style="${td}"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${lv.color};margin-right:6px;"></span>${lv.text}</td></tr>
+                <tr><td style="${td}font-weight:600;color:#555;background:#fafafa;">Tọa độ</td>
+                    <td style="${td}color:#777;">${latlng.lat.toFixed(5)}, ${latlng.lng.toFixed(5)}</td></tr>
+            </table>
+        </div>`)
+                .openOn(map);
+        }
+
         function showFeaturePopup(latlng, f) {
+            if (f._raster) return showRasterPopup(latlng, f);
             const props = f.properties;
             const rows = buildFeatureRows(props);
 
@@ -1733,7 +1793,7 @@ $this->beginPage();
             // Nhom theo layer de hien thi dep hon
             const byLayer = {};
             features.forEach((f, globalIdx) => {
-                const lk = f.id ? f.id.split('.')[0] : 'unknown';
+                const lk = f._raster ? f._label : (f.id ? f.id.split('.')[0] : 'unknown');
                 if (!byLayer[lk]) byLayer[lk] = [];
                 byLayer[lk].push({ f, globalIdx });
             });
@@ -1747,8 +1807,9 @@ $this->beginPage();
 
                 byLayer[lk].forEach(({ f, globalIdx }) => {
                     const props = f.properties;
-                    const oid = getFeatureId(props, f.id);
-                    const desc = props.vatlieu || props.ten_khach_hang || props.vitri
+                    const oid = f._raster ? null : getFeatureId(props, f.id);
+                    const desc = f._raster ? 'Độ mặn: ' + parseFloat(props.GRAY_INDEX).toFixed(2) + ' ‰'
+                        : props.vatlieu || props.ten_khach_hang || props.vitri
                         || props.mavattu || props.masuco || props.tendonvi
                         || props.loaivan || props.loaiham
                         || (oid ? 'ID: ' + oid : 'Đối tượng');
@@ -1890,7 +1951,7 @@ $this->beginPage();
         // ================================================================
         function populateDownloadList() {
             const sel = document.getElementById('dl-layer');
-            document.querySelectorAll('.wms-chk').forEach(chk => sel.add(new Option(chk.dataset.label, chk.dataset.layer)));
+            document.querySelectorAll('.wms-chk:not([data-raster])').forEach(chk => sel.add(new Option(chk.dataset.label, chk.dataset.layer)));
         }
         function doDownload() {
             const layer = document.getElementById('dl-layer').value;

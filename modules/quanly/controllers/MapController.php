@@ -6,6 +6,7 @@ use Yii;
 use yii\web\Controller;
 use yii\web\Response;
 use yii\web\BadRequestHttpException;
+use app\modules\quanly\components\DongHoNuocApi;
 // Import Models danh mục để nạp vào bộ lọc (Giữ nguyên như cũ)
 use app\modules\quanly\models\danhmuc\DmLoaiong;
 use app\modules\quanly\models\danhmuc\DmHieudongho;
@@ -176,91 +177,12 @@ class MapController extends Controller
 
     private function dhnConfig()
     {
-        return require Yii::getAlias('@app/config/donghonuoc.php');
+        return DongHoNuocApi::config();
     }
 
-    /** Lấy dữ liệu lưu lượng theo giờ (đã sắp xếp theo thời gian tăng dần) */
     private function dhnFetchFlow($customerId, $startDate, $endDate)
     {
-        $res = $this->dhnRequest('/water-flows/water-flow-by-hour', [
-            'start_date' => $startDate,
-            'end_date' => $endDate,
-            'customer_id' => $customerId,
-        ]);
-        $rows = $res['data']['data'] ?? [];
-        usort($rows, function ($a, $b) {
-            return strcmp($a['rec_date_time'], $b['rec_date_time']);
-        });
-        return $rows;
-    }
-
-    /** GET có Bearer token; tự đăng nhập lại 1 lần nếu token hết hạn (401) */
-    private function dhnRequest($path, array $query, $retry = true)
-    {
-        $cfg = $this->dhnConfig();
-        $token = $this->dhnToken();
-        [$code, $body] = $this->dhnHttp('GET', $cfg['base_url'] . $path . '?' . http_build_query($query), null, $token);
-
-        if ($code === 401 && $retry) {
-            Yii::$app->cache->delete('dhn_token');
-            return $this->dhnRequest($path, $query, false);
-        }
-        if ($code !== 200) {
-            throw new \RuntimeException("HTTP $code: " . substr($body, 0, 200));
-        }
-        return json_decode($body, true) ?: [];
-    }
-
-    private function dhnToken()
-    {
-        $token = Yii::$app->cache->get('dhn_token');
-        if ($token) return $token;
-
-        $cfg = $this->dhnConfig();
-        [$code, $body] = $this->dhnHttp('POST', $cfg['base_url'] . '/auth/login', json_encode([
-            'username' => $cfg['username'],
-            'password' => $cfg['password'],
-        ]));
-        $data = json_decode($body, true);
-        if ($code !== 200 && $code !== 201 || empty($data['access_token'])) {
-            throw new \RuntimeException("Đăng nhập API đồng hồ nước thất bại (HTTP $code)");
-        }
-        $token = $data['access_token'];
-
-        // Lấy hạn token từ JWT (exp), trừ hao 10 phút; mặc định 1 ngày
-        $ttl = 86400;
-        $payload = json_decode(base64_decode(strtr(explode('.', $token)[1] ?? '', '-_', '+/')), true);
-        if (!empty($payload['exp'])) {
-            $ttl = max(60, min($ttl, $payload['exp'] - time() - 600));
-        }
-        Yii::$app->cache->set('dhn_token', $token, $ttl);
-        return $token;
-    }
-
-    private function dhnHttp($method, $url, $jsonBody = null, $token = null)
-    {
-        $headers = ['Accept: application/json'];
-        if ($jsonBody !== null) $headers[] = 'Content-Type: application/json';
-        if ($token) $headers[] = 'Authorization: Bearer ' . $token;
-
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CUSTOMREQUEST => $method,
-            CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => 30,
-        ]);
-        if ($jsonBody !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, $jsonBody);
-        $body = curl_exec($ch);
-        if ($body === false) {
-            $err = curl_error($ch);
-            curl_close($ch);
-            throw new \RuntimeException('cURL: ' . $err);
-        }
-        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-        return [$code, $body];
+        return DongHoNuocApi::fetchFlow($customerId, $startDate, $endDate);
     }
 
 }
