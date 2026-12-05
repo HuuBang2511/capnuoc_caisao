@@ -239,24 +239,13 @@ class DashboardController extends QuanlyBaseController
         $manual = $this->ttManualValues();
         $dbReady = $manual !== null;
 
-        // Sản lượng IoT: cache 5 phút theo khoảng ngày
-        $volumes = Yii::$app->cache->getOrSet('dhn_tt_' . $from . '_' . $to, function () use ($from, $to) {
-            $res = [];
-            foreach (DongHoNuocApi::stations() as $st) {
-                try {
-                    $res[$st['logger']] = DongHoNuocApi::dailyVolumes($st['customer_id'], $from, $to);
-                } catch (\Throwable $e) {
-                    Yii::warning('DHN that thoat ' . $st['logger'] . ': ' . $e->getMessage(), __METHOD__);
-                    $res[$st['logger']] = null;
-                }
-            }
-            return $res;
-        }, 300);
-
         $days = [];
         for ($d = new \DateTime($from, $tz); $d->format('Y-m-d') <= $to; $d->modify('+1 day')) {
             $days[] = $d->format('Y-m-d');
         }
+
+        // Sản lượng IoT theo ngày; D100 (nguồn tổng) trừ các vùng con theo cấu hình 'tru_vung'
+        $zoned = DongHoNuocApi::applyZones(DongHoNuocApi::dailyVolumesRange($from, $to), $days)['zones'];
 
         $stations = [];
         foreach (DongHoNuocApi::stations() as $st) {
@@ -267,44 +256,274 @@ class DashboardController extends QuanlyBaseController
                 'ten_day_du' => $st['ten'],
                 'so_dongho_kh' => isset($m['so_dongho_kh']) ? (int)$m['so_dongho_kh'] : null,
                 'san_luong_kh' => isset($m['san_luong_kh']) ? (float)$m['san_luong_kh'] : null,
-                'volumes' => $volumes[$st['logger']] ?? null,
+                'volumes' => $zoned[$st['logger']] ?? null,
             ];
             if ($item['volumes'] === null) $item['error'] = 'Không lấy được dữ liệu đồng hồ';
+            if ($ghiChu = $this->dhnGhiChu($st)) $item['ghi_chu'] = $ghiChu;
             $stations[] = $item;
         }
-
-        // Đồng hồ nguồn tổng (cấu hình 'tru_vung'): SL vùng = SL đồng hồ − SL các đồng hồ vùng con nó cấp
-        $byLogger = array_column(DongHoNuocApi::stations(), null, 'logger');
-        foreach ($stations as &$item) {
-            $tru = $byLogger[$item['logger']]['tru_vung'] ?? [];
-            if (!$tru || $item['volumes'] === null) continue;
-            $tenTru = [];
-            foreach ($tru as $lg) $tenTru[] = preg_replace('/^Đồng hồ\s+/u', '', $byLogger[$lg]['ten_ngan'] ?? $lg);
-            $item['ghi_chu'] = 'Đã trừ ' . implode(', ', $tenTru);
-            $net = [];
-            foreach ($days as $day) {
-                $v = $item['volumes'][$day] ?? ['value' => null, 'partial' => false];
-                $val = $v['value'];
-                $partial = !empty($v['partial']);
-                foreach ($tru as $lg) {
-                    $sub = $volumes[$lg][$day] ?? null;
-                    if ($val === null || $sub === null || $sub['value'] === null) { $val = null; break; }
-                    $val -= $sub['value'];
-                    $partial = $partial || !empty($sub['partial']);
-                }
-                $net[$day] = ['value' => $val === null ? null : round($val, 2), 'partial' => $partial, 'tong' => $v['value']];
-            }
-            $item['volumes'] = $net;
-        }
-        unset($item);
-        // Sắp xếp theo cỡ đồng hồ (D40, D50, D80, D100) như file Excel
-        usort($stations, function ($a, $b) {
-            preg_match('/D(\d+)/', $a['ten'], $ma);
-            preg_match('/D(\d+)/', $b['ten'], $mb);
-            return ((int)($ma[1] ?? 0)) <=> ((int)($mb[1] ?? 0));
-        });
+        $this->dhnSortBySize($stations);
 
         return ['db_ready' => $dbReady, 'from' => $from, 'to' => $to, 'days' => $days, 'stations' => $stations];
+    }
+
+    /** "Đã trừ D80, D50, D40" cho đồng hồ nguồn tổng, null với đồng hồ thường */
+    private function dhnGhiChu(array $st)
+    {
+        if (empty($st['tru_vung'])) return null;
+        $byLogger = array_column(DongHoNuocApi::stations(), null, 'logger');
+        $ten = [];
+        foreach ($st['tru_vung'] as $lg) {
+            $ten[] = preg_replace('/^Đồng hồ\s+/u', '', $byLogger[$lg]['ten_ngan'] ?? $lg);
+        }
+        return 'Đã trừ ' . implode(', ', $ten);
+    }
+
+    /** Sắp xếp theo cỡ đồng hồ (D40, D50, D80, D100) như file Excel; $desc = true thì ngược lại */
+    private function dhnSortBySize(array &$items, $desc = false)
+    {
+        usort($items, function ($a, $b) use ($desc) {
+            preg_match('/D(\d+)/', $a['ten'], $ma);
+            preg_match('/D(\d+)/', $b['ten'], $mb);
+            $c = ((int)($ma[1] ?? 0)) <=> ((int)($mb[1] ?? 0));
+            return $desc ? -$c : $c;
+        });
+    }
+
+    // ================================================================
+    // SẢN LƯỢNG ĐỒNG HỒ PHÂN VÙNG CÁI SAO (thay khối SCADA Hồ Cốc)
+    // ================================================================
+
+    /**
+     * GET /quanly/dashboard/api-san-luong-dhn?mode=ngay|thang|nam|realtime&from=Y-m-d&to=Y-m-d
+     *
+     * ngay/thang/nam → {mode, from, to, periods:[{key,label,so_ngay}], tong:{values,partial},
+     *                    zones:[{logger,ten,ten_day_du,ghi_chu?,values:[],partial:[],thieu:[],error?}]}
+     *   Sản lượng kỳ = tổng sản lượng các ngày có số liệu; thieu = số ngày thiếu số liệu trong kỳ.
+     * realtime → {mode, hours:[HH:00], tong:{...}, zones:[{..., flow_now, sl_tu_0h, last_update, hourly:[], flow:[]}]}
+     */
+    public function actionApiSanLuongDhn($mode = 'ngay', $from = null, $to = null)
+    {
+        Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+        if ($mode === 'realtime') return $this->dhnRealtime();
+
+        $tz = DongHoNuocApi::timezone();
+        $today = new \DateTime('today', $tz);
+        $todayStr = $today->format('Y-m-d');
+        $dataStart = DongHoNuocApi::config()['du_lieu_tu'] ?? '2025-01-01';
+        $isDate = function ($s) { return is_string($s) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $s); };
+
+        // Mặc định & giới hạn từng chế độ
+        if ($mode === 'thang') {
+            $to = $isDate($to) ? $to : $todayStr;
+            $from = $isDate($from) ? $from : (new \DateTime(substr($to, 0, 7) . '-01', $tz))->modify('-11 month')->format('Y-m-d');
+            if ($from > $to) [$from, $to] = [$to, $from];
+            $from = substr($from, 0, 7) . '-01';
+            $to = (new \DateTime(substr($to, 0, 7) . '-01', $tz))->modify('+1 month -1 day')->format('Y-m-d');
+            $min = (new \DateTime(substr($to, 0, 7) . '-01', $tz))->modify('-23 month')->format('Y-m-d');
+        } elseif ($mode === 'nam') {
+            $to = $isDate($to) ? $to : $todayStr;
+            $from = $isDate($from) ? $from : $dataStart;
+            if ($from > $to) [$from, $to] = [$to, $from];
+            $from = substr($from, 0, 4) . '-01-01';
+            $to = substr($to, 0, 4) . '-12-31';
+            $min = (substr($to, 0, 4) - 4) . '-01-01';
+        } else {
+            $mode = 'ngay';
+            $to = $isDate($to) ? $to : $todayStr;
+            $from = $isDate($from) ? $from : (new \DateTime($to, $tz))->modify('-29 day')->format('Y-m-d');
+            if ($from > $to) [$from, $to] = [$to, $from];
+            $min = (new \DateTime($to, $tz))->modify('-91 day')->format('Y-m-d');
+        }
+        if ($from < $min) $from = $min;
+        // Chỉ gọi API trong khoảng có dữ liệu, không lấy tương lai
+        $qFrom = max($from, $dataStart);
+        $qTo = min($to, $todayStr);
+
+        $days = [];
+        if ($qFrom <= $qTo) {
+            for ($d = new \DateTime($qFrom, $tz); $d->format('Y-m-d') <= $qTo; $d->modify('+1 day')) {
+                $days[] = $d->format('Y-m-d');
+            }
+        }
+        $raw = $days ? DongHoNuocApi::dailyVolumesRange($qFrom, $qTo) : [];
+        $zoned = DongHoNuocApi::applyZones($raw, $days);
+
+        // Kỳ tổng hợp
+        $periodOf = function ($day) use ($mode) {
+            return $mode === 'ngay' ? $day : ($mode === 'thang' ? substr($day, 0, 7) : substr($day, 0, 4));
+        };
+        $periods = [];
+        if ($mode === 'ngay') {
+            for ($d = new \DateTime($from, $tz); $d->format('Y-m-d') <= $to; $d->modify('+1 day')) {
+                $k = $d->format('Y-m-d');
+                $periods[$k] = ['key' => $k, 'label' => $d->format('d/m'), 'so_ngay' => 0];
+            }
+        } elseif ($mode === 'thang') {
+            for ($d = new \DateTime($from, $tz); $d->format('Y-m-d') <= $to; $d->modify('+1 month')) {
+                $k = $d->format('Y-m');
+                $periods[$k] = ['key' => $k, 'label' => $d->format('m/Y'), 'so_ngay' => 0];
+            }
+        } else {
+            for ($y = (int)substr($from, 0, 4); $y <= (int)substr($to, 0, 4); $y++) {
+                $periods[(string)$y] = ['key' => (string)$y, 'label' => 'Năm ' . $y, 'so_ngay' => 0];
+            }
+        }
+        // Số ngày trong kỳ nằm trong khoảng có dữ liệu (không tính tương lai), dùng để tính trung bình/ngày
+        foreach ($days as $day) {
+            if (isset($periods[$periodOf($day)])) $periods[$periodOf($day)]['so_ngay']++;
+        }
+
+        // Cộng dồn chuỗi ngày [day => {value,partial}] theo kỳ
+        $aggregate = function ($series) use ($periods, $days, $periodOf) {
+            $vals = $part = $thieu = [];
+            foreach ($periods as $k => $_) { $vals[$k] = null; $part[$k] = false; $thieu[$k] = 0; }
+            foreach ($days as $day) {
+                $k = $periodOf($day);
+                if (!array_key_exists($k, $vals)) continue;
+                $v = $series[$day] ?? null;
+                if ($v === null || $v['value'] === null) { $thieu[$k]++; continue; }
+                $vals[$k] = round(($vals[$k] ?? 0) + $v['value'], 2);
+                $part[$k] = $part[$k] || !empty($v['partial']);
+            }
+            return ['values' => array_values($vals), 'partial' => array_values($part), 'thieu' => array_values($thieu)];
+        };
+
+        // So sánh cùng ngày: ngày mà cả 4 vùng đều có số liệu (cho biểu đồ tỷ trọng)
+        $val = function ($lg, $day) use ($zoned) { return $zoned['zones'][$lg][$day]['value'] ?? null; };
+        $commonDays = array_values(array_filter($days, function ($day) use ($val) {
+            foreach (DongHoNuocApi::stations() as $st) {
+                if ($val($st['logger'], $day) === null) return false;
+            }
+            return true;
+        }));
+
+        $zones = [];
+        foreach (DongHoNuocApi::stations() as $st) {
+            $lg = $st['logger'];
+            $tongCung = $chung = 0;
+            foreach ($days as $day) {
+                $v = $val($lg, $day);
+                if ($v !== null) $tongCung += $zoned['tong'][$day]['value'] ?? 0;
+            }
+            foreach ($commonDays as $day) $chung += $val($lg, $day);
+            $z = [
+                'logger' => $lg,
+                'ten' => $st['ten_ngan'] ?? $st['ten'],
+                'ten_day_du' => $st['ten'],
+                'tong_cung_ngay' => round($tongCung, 2),   // tổng Cái Sao của những ngày vùng này có số liệu
+                'sl_ngay_chung' => round($chung, 2),       // sản lượng vùng trong các ngày cả 4 vùng có số liệu
+            ] + $aggregate($zoned['zones'][$lg] ?? []);
+            if ($days && ($raw[$st['logger']] ?? null) === null) $z['error'] = 'Không lấy được dữ liệu đồng hồ';
+            if ($ghiChu = $this->dhnGhiChu($st)) $z['ghi_chu'] = $ghiChu;
+            $zones[] = $z;
+        }
+        $this->dhnSortBySize($zones, true);
+
+        return [
+            'mode' => $mode, 'from' => $from, 'to' => $to,
+            'periods' => array_values($periods),
+            'so_ngay_chung' => count($commonDays),
+            'tong' => $aggregate($zoned['tong']),
+            'zones' => $zones,
+        ];
+    }
+
+    /** Realtime hôm nay: lưu lượng tức thời + sản lượng từng giờ của từng vùng (cache 2 phút) */
+    private function dhnRealtime()
+    {
+        return Yii::$app->cache->getOrSet('dhn_dash_rt_v1', function () {
+            $tz = DongHoNuocApi::timezone();
+            $now = new \DateTime('now', $tz);
+            $today = new \DateTime('today', $tz);
+            $t0 = $today->getTimestamp();
+            $curHour = (int)$now->format('G');
+
+            $jobs = [];
+            foreach (DongHoNuocApi::stations() as $st) {
+                $jobs[$st['logger']] = [$st['customer_id'], (clone $today)->modify('-1 day')->format('Y-m-d'), $today->format('Y-m-d')];
+            }
+            $rows = DongHoNuocApi::fetchFlowMulti($jobs);
+
+            $hours = $hourKeys = [];
+            for ($h = 0; $h <= $curHour; $h++) { $hours[] = sprintf('%02d:00', $h); $hourKeys[] = $h; }
+
+            $hourly = $flow = $now0h = $flowNow = $last = [];
+            foreach (DongHoNuocApi::stations() as $st) {
+                $lg = $st['logger'];
+                if ($rows[$lg] === null) { $hourly[$lg] = $now0h[$lg] = $flowNow[$lg] = null; continue; }
+                $points = DongHoNuocApi::amountPoints($rows[$lg]);
+                // Sản lượng giờ h = chỉ số đầu giờ h+1 − chỉ số đầu giờ h (giờ hiện tại: tới bản ghi mới nhất)
+                $lastP = $points ? end($points) : null;
+                foreach ($hourKeys as $h) {
+                    $a0 = $this->dhnExactAt($points, $t0 + $h * 3600);
+                    $a1 = $this->dhnExactAt($points, $t0 + ($h + 1) * 3600);
+                    $partial = false;
+                    if ($a1 === null && $h === $curHour && $lastP && $lastP[0] > $t0 + $h * 3600) { $a1 = $lastP[1]; $partial = true; }
+                    $hourly[$lg][$h] = ['value' => ($a0 !== null && $a1 !== null && $a1 >= $a0) ? round($a1 - $a0, 3) : null, 'partial' => $partial];
+                }
+                $a00 = DongHoNuocApi::readingAt($points, $t0);
+                $now0h[$lg] = ['x' => ['value' => ($a00 !== null && $lastP && $lastP[1] >= $a00) ? round($lastP[1] - $a00, 2) : null, 'partial' => true]];
+
+                $byHour = [];
+                $lastRow = null;
+                foreach ($rows[$lg] as $r) {
+                    $ts = strtotime($r['rec_date_time']);
+                    if ($ts >= $t0 && isset($r['short_l'])) {
+                        $byHour[(int)(new \DateTime('@' . $ts))->setTimezone($tz)->format('G')] = (float)$r['short_l'];
+                        $lastRow = $r;
+                    }
+                }
+                $flow[$lg] = array_map(function ($h) use ($byHour) { return $byHour[$h] ?? null; }, $hourKeys);
+                $flowNow[$lg] = ['x' => ['value' => $lastRow ? (float)$lastRow['short_l'] : null, 'partial' => false]];
+                $last[$lg] = $lastRow['rec_date_time'] ?? null;
+            }
+
+            $zH = DongHoNuocApi::applyZones($hourly, $hourKeys);
+            $z0 = DongHoNuocApi::applyZones($now0h, ['x']);
+            $zF = DongHoNuocApi::applyZones($flowNow, ['x']);
+
+            $zones = [];
+            foreach (DongHoNuocApi::stations() as $st) {
+                $lg = $st['logger'];
+                $z = [
+                    'logger' => $lg,
+                    'ten' => $st['ten_ngan'] ?? $st['ten'],
+                    'ten_day_du' => $st['ten'],
+                    'last_update' => $last[$lg] ?? null,
+                    'flow_now' => $zF['zones'][$lg]['x']['value'] ?? null,
+                    'sl_tu_0h' => $z0['zones'][$lg]['x']['value'] ?? null,
+                    'hourly' => $zH['zones'][$lg] ? array_values(array_column($zH['zones'][$lg], 'value')) : [],
+                    'flow' => $flow[$lg] ?? [],
+                ];
+                if ($rows[$lg] === null) $z['error'] = 'Không lấy được dữ liệu đồng hồ';
+                if ($ghiChu = $this->dhnGhiChu($st)) $z['ghi_chu'] = $ghiChu;
+                $zones[] = $z;
+            }
+            $this->dhnSortBySize($zones, true);
+
+            return [
+                'mode' => 'realtime',
+                'updated' => $now->format('c'),
+                'hours' => $hours,
+                'tong' => [
+                    'flow_now' => $zF['tong']['x']['value'],
+                    'sl_tu_0h' => $z0['tong']['x']['value'],
+                    'hourly' => array_values(array_column($zH['tong'], 'value')),
+                ],
+                'zones' => $zones,
+            ];
+        }, 120);
+    }
+
+    /** Chỉ số tại đúng mốc giờ (cho phép lệch 10 phút) */
+    private function dhnExactAt(array $points, $ts)
+    {
+        foreach ($points as $p) {
+            if (abs($p[0] - $ts) <= 600) return $p[1];
+            if ($p[0] > $ts + 600) break;
+        }
+        return null;
     }
 
     /**

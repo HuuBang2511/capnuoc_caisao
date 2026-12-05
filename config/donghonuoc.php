@@ -11,6 +11,8 @@ return [
     'username' => 'capnuocangiang',
     'password' => 'Abcd@1234',
     'timezone' => 'Asia/Ho_Chi_Minh',
+    // Ngày bắt đầu có số liệu (D100 từ 04/12/2025) — Dashboard không gọi API trước ngày này
+    'du_lieu_tu' => '2025-12-01',
 
     'stations' => [
         [
@@ -28,6 +30,9 @@ return [
             'dongho' => '23-H-300039',
             'ten' => 'Logger D40 - Đầu hẻm gần cống số 1, nhánh PV Cái Sao',
             'ten_ngan' => 'Đồng hồ D40',
+            // Chỉ số bị reset ngày 13/10/2026; trước đó logger đo ~900 m³/ngày (gần bằng cả Cái Sao)
+            // nên không phải số liệu của vùng D40 — bỏ qua số liệu trước ngày này
+            'tin_cay_tu' => '2026-10-14',
             'lat' => 10.341719,
             'lng' => 105.464554,
         ],

@@ -59,26 +59,166 @@ class DongHoNuocApi
      */
     public static function dailyVolumes($customerId, $fromDate, $toDate)
     {
-        $tz = self::timezone();
-        $from = new \DateTime($fromDate . ' 00:00:00', $tz);
-        $to = new \DateTime($toDate . ' 00:00:00', $tz);
-        $endFetch = (clone $to)->modify('+1 day');
+        $endFetch = (new \DateTime($toDate, self::timezone()))->modify('+1 day');
+        $rows = self::fetchFlow($customerId, $fromDate, $endFetch->format('Y-m-d'));
+        return self::computeDaily($rows, $fromDate, $toDate);
+    }
 
-        $rows = self::fetchFlow($customerId, $from->format('Y-m-d'), $endFetch->format('Y-m-d'));
-        $points = [];
-        foreach ($rows as $r) {
-            if (isset($r['amount']) && $r['amount'] !== null) {
-                $points[] = [strtotime($r['rec_date_time']), (float)$r['amount']];
+    /**
+     * Sản lượng theo ngày của tất cả đồng hồ trong khoảng ngày, cache theo từng tháng:
+     * tháng đã qua (quá 2 ngày) cache 30 ngày, tháng hiện tại cache 5 phút.
+     * Các tháng chưa có cache được gọi API song song.
+     *
+     * @return array [logger => [Y-m-d => ['value', 'partial']] | null nếu lỗi]
+     */
+    public static function dailyVolumesRange($fromDate, $toDate)
+    {
+        $tz = self::timezone();
+        $cache = Yii::$app->cache;
+        $today = new \DateTime('today', $tz);
+        $months = [];
+        for ($m = new \DateTime(substr($fromDate, 0, 7) . '-01', $tz); $m->format('Y-m') <= substr($toDate, 0, 7); $m->modify('+1 month')) {
+            $months[] = $m->format('Y-m');
+        }
+
+        $monthData = [];   // [logger][Y-m] => daily|null
+        $jobs = [];
+        foreach (self::stations() as $st) {
+            foreach ($months as $ym) {
+                $key = 'dhn_m_' . $st['customer_id'] . '_' . $ym;
+                $hit = $cache->get($key);
+                if ($hit !== false) {
+                    $monthData[$st['logger']][$ym] = $hit;
+                    continue;
+                }
+                $first = new \DateTime($ym . '-01', $tz);
+                $next = (clone $first)->modify('+1 month');
+                $jobs[$st['logger'] . '|' . $ym] = [
+                    'customer_id' => $st['customer_id'], 'key' => $key,
+                    'first' => $first->format('Y-m-d'),
+                    'last' => (clone $next)->modify('-1 day')->format('Y-m-d'),
+                    'end_fetch' => min($next->format('Y-m-d'), (clone $today)->modify('+1 day')->format('Y-m-d')),
+                    'closed' => $today >= (clone $next)->modify('+2 day'),
+                ];
             }
         }
 
-        $readingAt = function ($ts) use ($points) {
-            foreach ($points as $p) {
-                if ($p[0] >= $ts && $p[0] < $ts + 3 * 3600) return $p[1];
-                if ($p[0] >= $ts + 3 * 3600) break;
+        if ($jobs) {
+            $results = self::fetchFlowMulti(array_map(function ($j) {
+                return [$j['customer_id'], $j['first'], $j['end_fetch']];
+            }, $jobs));
+            foreach ($jobs as $id => $j) {
+                [$logger, $ym] = explode('|', $id);
+                if ($results[$id] === null) {
+                    $monthData[$logger][$ym] = null;
+                    continue;
+                }
+                $daily = self::computeDaily($results[$id], $j['first'], $j['last']);
+                $cache->set($j['key'], $daily, $j['closed'] ? 30 * 86400 : 300);
+                $monthData[$logger][$ym] = $daily;
             }
-            return null;
-        };
+        }
+
+        $out = [];
+        foreach (self::stations() as $st) {
+            $lg = $st['logger'];
+            $tinCayTu = $st['tin_cay_tu'] ?? null;   // số liệu trước ngày này không dùng (đồng hồ thay/reset)
+            $res = [];
+            foreach ($months as $ym) {
+                $daily = $monthData[$lg][$ym] ?? null;
+                if ($daily === null) { $res = null; break; }
+                foreach ($daily as $day => $v) {
+                    if ($day < $fromDate || $day > $toDate) continue;
+                    $res[$day] = ($tinCayTu && $day < $tinCayTu) ? ['value' => null, 'partial' => false] : $v;
+                }
+            }
+            $out[$lg] = $res;
+        }
+        return $out;
+    }
+
+    /**
+     * Áp dụng quan hệ nguồn tổng (cấu hình 'tru_vung' trong config):
+     * sản lượng vùng của đồng hồ nguồn = số đo của nó − tổng số đo các đồng hồ vùng con.
+     *
+     * @param array $series [logger => [key => ['value', 'partial']] | null]
+     * @return array ['zones' => [logger => [key => ['value','partial','tong']]|null],
+     *                'tong'  => [key => ['value','partial']]]  (tong = tổng đầu vào = các đồng hồ không nằm trong vùng con nào)
+     */
+    public static function applyZones(array $series, array $keys)
+    {
+        $stations = self::stations();
+        $children = [];
+        foreach ($stations as $st) {
+            foreach ($st['tru_vung'] ?? [] as $lg) $children[$lg] = true;
+        }
+
+        $zones = [];
+        foreach ($stations as $st) {
+            $lg = $st['logger'];
+            $own = $series[$lg] ?? null;
+            if ($own === null) { $zones[$lg] = null; continue; }
+            $tru = $st['tru_vung'] ?? [];
+            $net = [];
+            foreach ($keys as $k) {
+                $v = $own[$k] ?? ['value' => null, 'partial' => false];
+                $val = $v['value'];
+                $partial = !empty($v['partial']);
+                foreach ($tru as $sub) {
+                    $sv = $series[$sub][$k] ?? null;
+                    if ($val === null || $sv === null || $sv['value'] === null) { $val = null; break; }
+                    $val -= $sv['value'];
+                    $partial = $partial || !empty($sv['partial']);
+                }
+                $net[$k] = ['value' => $val === null ? null : round($val, 2), 'partial' => $partial, 'tong' => $v['value']];
+            }
+            $zones[$lg] = $net;
+        }
+
+        $tong = [];
+        foreach ($keys as $k) {
+            $val = 0; $partial = false;
+            foreach ($stations as $st) {
+                if (isset($children[$st['logger']])) continue;
+                $v = $series[$st['logger']][$k] ?? null;
+                if ($v === null || $v['value'] === null) { $val = null; break; }
+                $val += $v['value'];
+                $partial = $partial || !empty($v['partial']);
+            }
+            $tong[$k] = ['value' => $val === null ? null : round($val, 2), 'partial' => $partial];
+        }
+        return ['zones' => $zones, 'tong' => $tong];
+    }
+
+    /** Chỉ số (amount) tại thời điểm $ts hoặc bản ghi gần nhất sau đó trong vòng 3 giờ */
+    public static function readingAt(array $points, $ts)
+    {
+        foreach ($points as $p) {
+            if ($p[0] >= $ts && $p[0] < $ts + 3 * 3600) return $p[1];
+            if ($p[0] >= $ts + 3 * 3600) break;
+        }
+        return null;
+    }
+
+    /** [[timestamp, amount]] tăng dần từ các bản ghi API (bỏ chỉ số âm, vd -1 khi đồng hồ lỗi/reset) */
+    public static function amountPoints(array $rows)
+    {
+        $points = [];
+        foreach ($rows as $r) {
+            if (isset($r['amount']) && $r['amount'] !== null && $r['amount'] >= 0) {
+                $points[] = [strtotime($r['rec_date_time']), (float)$r['amount']];
+            }
+        }
+        return $points;
+    }
+
+    /** Tính sản lượng từng ngày từ bản ghi theo giờ (đã gồm bản ghi 00:00 của ngày sau $toDate) */
+    public static function computeDaily(array $rows, $fromDate, $toDate)
+    {
+        $tz = self::timezone();
+        $from = new \DateTime($fromDate . ' 00:00:00', $tz);
+        $to = new \DateTime($toDate . ' 00:00:00', $tz);
+        $points = self::amountPoints($rows);
         $last = $points ? end($points) : null;
         $now = time();
 
@@ -86,17 +226,80 @@ class DongHoNuocApi
         for ($d = clone $from; $d <= $to; $d->modify('+1 day')) {
             $t0 = $d->getTimestamp();
             $t1 = (clone $d)->modify('+1 day')->getTimestamp();
-            $a0 = $readingAt($t0);
-            $a1 = $readingAt($t1);
+            $a0 = self::readingAt($points, $t0);
+            $a1 = self::readingAt($points, $t1);
             $partial = false;
             if ($a1 === null && $t1 > $now && $last && $last[0] > $t0) {
                 $a1 = $last[1];
                 $partial = true;
             }
+            // Chỉ số giảm trong ngày = đồng hồ bị reset/thay → không tính được sản lượng ngày đó
             $out[$d->format('Y-m-d')] = [
-                'value' => ($a0 !== null && $a1 !== null) ? round($a1 - $a0, 2) : null,
+                'value' => ($a0 !== null && $a1 !== null && $a1 >= $a0) ? round($a1 - $a0, 2) : null,
                 'partial' => $partial,
             ];
+        }
+        return $out;
+    }
+
+    /**
+     * Gọi water-flow-by-hour song song (tối đa 6 kết nối cùng lúc).
+     * @param array $jobs [id => [customer_id, start_date, end_date]]
+     * @return array [id => rows đã sắp xếp | null nếu lỗi]
+     */
+    public static function fetchFlowMulti(array $jobs, $retry = true)
+    {
+        $cfg = self::config();
+        $token = self::token();
+        $out = [];
+        $failed401 = [];
+
+        foreach (array_chunk($jobs, 6, true) as $chunk) {
+            $mh = curl_multi_init();
+            $handles = [];
+            foreach ($chunk as $id => [$cid, $start, $end]) {
+                $ch = curl_init($cfg['base_url'] . '/water-flows/water-flow-by-hour?' . http_build_query([
+                    'start_date' => $start, 'end_date' => $end, 'customer_id' => $cid,
+                ]));
+                curl_setopt_array($ch, [
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_HTTPHEADER => ['Accept: application/json', 'Authorization: Bearer ' . $token],
+                    CURLOPT_CONNECTTIMEOUT => 10,
+                    CURLOPT_TIMEOUT => 60,
+                ]);
+                curl_multi_add_handle($mh, $ch);
+                $handles[$id] = $ch;
+            }
+            do {
+                $status = curl_multi_exec($mh, $running);
+                if ($running) curl_multi_select($mh, 1.0);
+            } while ($running && $status === CURLM_OK);
+
+            foreach ($handles as $id => $ch) {
+                $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                $body = curl_multi_getcontent($ch);
+                curl_multi_remove_handle($mh, $ch);
+                curl_close($ch);
+                if ($code === 401) { $failed401[$id] = $chunk[$id]; continue; }
+                if ($code !== 200) {
+                    Yii::warning("DHN multi $id HTTP $code", __METHOD__);
+                    $out[$id] = null;
+                    continue;
+                }
+                $rows = (json_decode($body, true) ?: [])['data']['data'] ?? [];
+                usort($rows, function ($a, $b) { return strcmp($a['rec_date_time'], $b['rec_date_time']); });
+                $out[$id] = $rows;
+            }
+            curl_multi_close($mh);
+        }
+
+        if ($failed401) {
+            if ($retry) {
+                Yii::$app->cache->delete('dhn_token');
+                $out = self::fetchFlowMulti($failed401, false) + $out;
+            } else {
+                foreach ($failed401 as $id => $_) $out[$id] = null;
+            }
         }
         return $out;
     }
