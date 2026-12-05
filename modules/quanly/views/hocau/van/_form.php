@@ -260,14 +260,14 @@ const baseLayers = {
 };
 
 const overlayers = {
-    "Van": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-        layers: 'capnuoc_hocau:network_van',
+    "Van": L.tileLayer.wms('<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms', {
+        layers: 'capnuoc_caisao:network_van',
         format: 'image/png',
         transparent: true,
         maxZoom: 22
     }),
-    "Hầm kỹ thuật": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-        layers: 'capnuoc_hocau:network_hamkythuat',
+    "Hầm kỹ thuật": L.tileLayer.wms('<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms', {
+        layers: 'capnuoc_caisao:network_hamkythuat',
         format: 'image/png',
         transparent: true,
         maxZoom: 22

@@ -158,8 +158,8 @@ $this->params['breadcrumbs'][] = $this->title;
         };
 
         var overlayers = {
-            "Ống nước thô": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-                layers: 'capnuoc_hocau:network_ongtruyendan',
+            "Ống nước thô": L.tileLayer.wms('<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms', {
+                layers: 'capnuoc_caisao:network_ongtruyendan',
                 format: 'image/png',
                 transparent: true,
                 maxZoom: 22

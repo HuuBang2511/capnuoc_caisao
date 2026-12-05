@@ -171,8 +171,8 @@ $this->params['breadcrumbs'][] = $this->title;
         maxZoom: 20, subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
     });
 
-    const cocmoc = L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-        layers: 'capnuoc_hocau:network_cocmoc',
+    const cocmoc = L.tileLayer.wms('<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms', {
+        layers: 'capnuoc_caisao:network_cocmoc',
         format: 'image/png',
         transparent: true,
         maxZoom: 22

@@ -185,15 +185,15 @@ $statusClass = (strpos(mb_strtolower($statusLabel), 'hỏng') !== false) ? 'dang
         maxZoom: 22, subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
     });
 
-    const van = L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-        layers: 'capnuoc_hocau:network_van',
+    const van = L.tileLayer.wms('<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms', {
+        layers: 'capnuoc_caisao:network_van',
         format: 'image/png',
         transparent: true,
         maxZoom: 22
     });
 
-    const ham = L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-        layers: 'capnuoc_hocau:network_hamkythuat',
+    const ham = L.tileLayer.wms('<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms', {
+        layers: 'capnuoc_caisao:network_hamkythuat',
         format: 'image/png',
         transparent: true,
         maxZoom: 22

@@ -199,8 +199,8 @@ if ($model->tinhtrangsuco_id == 3) $statusClass = 'success';
 
 <script type="module">
     var map = L.map('map').setView([
-        <?= ($model->lat != null) ? $model->lat : '10.8231' ?>,
-        <?= ($model->long != null) ? $model->long : '106.6297' ?>
+        <?= ($model->lat != null) ? $model->lat : '10.345038' ?>,
+        <?= ($model->long != null) ? $model->long : '105.467377' ?>
     ], 18);
 
     var layerGMapSatellite = L.tileLayer('http://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
@@ -213,14 +213,27 @@ if ($model->tinhtrangsuco_id == 3) $statusClass = 'success';
         subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
     });
 
-    const suco = L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-        layers: 'capnuoc_hocau:network_suco',
-        format: 'image/png',
-        transparent: true,
-        maxZoom: 22
+    // Lớp GeoServer (cùng nguồn với bản đồ quanly/map/cai-sao)
+    const GEO_WMS = '<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms';
+    const overlayers = {};
+    [
+        ['Ống truyền dẫn', 'network_ongtruyendan', true],
+        ['Ống phân phối', 'network_ongphanphoi',  true],
+        ['Ống dân sinh',  'network_ongdansinh',   true],
+        ['Van',           'network_van',          false],
+        ['Sự cố',         'network_suco',         true],
+    ].forEach(function (l, i) {
+        overlayers[l[0]] = L.tileLayer.wms(GEO_WMS, {
+            layers: 'capnuoc_caisao:' + l[1],
+            format: 'image/png',
+            transparent: true,
+            maxZoom: 22,
+            zIndex: 10 + i
+        });
+        if (l[2]) overlayers[l[0]].addTo(map);
     });
 
-    L.control.layers({ "Vệ tinh": layerGMapSatellite, "Địa giới": layerGmapStreets }, { "Sự cố" : suco }).addTo(map);
+    L.control.layers({ "Vệ tinh": layerGMapSatellite, "Địa giới": layerGmapStreets }, overlayers, { collapsed: false }).addTo(map);
 
     var icon = L.icon({
         iconUrl: '<?= Yii::$app->homeUrl ?>images/icons8-map-marker-96.png',

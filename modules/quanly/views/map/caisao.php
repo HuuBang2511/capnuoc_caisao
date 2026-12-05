@@ -12,9 +12,9 @@ LeafletDrawAsset::register($this);
 LeafletMeasureAsset::register($this);
 LeafletLocateAsset::register($this);
 
-$geoserverWmsUrl = 'http://103.77.166.55:8080/geoserver/capnuoc_caisao/wms';
-$geoserverWfsUrl = 'http://103.77.166.55:8080/geoserver/capnuoc_caisao/wfs';
-$geoserverWmtsUrl = 'http://103.77.166.55:8080/geoserver/gwc/service/wmts';
+$geoserverWmsUrl = Yii::getAlias('@web') . '/gs.php/capnuoc_caisao/wms';
+$geoserverWfsUrl = Yii::getAlias('@web') . '/gs.php/capnuoc_caisao/wfs';
+$geoserverWmtsUrl = Yii::getAlias('@web') . '/gs.php/gwc/service/wmts';
 
 $detailLinks = [
     'network_cocmoc' => Url::to(['/quanly/hocau/cocmoc/view']),

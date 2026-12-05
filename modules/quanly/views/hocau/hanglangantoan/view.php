@@ -153,8 +153,8 @@ $this->params['breadcrumbs'][] = $this->title;
 
         // Lớp WMS
         var overlayers = {
-            "Hành lang an toàn": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-                layers: 'capnuoc_hocau:network_hanglangantoan',
+            "Hành lang an toàn": L.tileLayer.wms('<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms', {
+                layers: 'capnuoc_caisao:network_hanglangantoan',
                 format: 'image/png',
                 transparent: true,
                 maxZoom: 22

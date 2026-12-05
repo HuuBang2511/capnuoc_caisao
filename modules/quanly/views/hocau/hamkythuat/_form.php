@@ -220,6 +220,8 @@ $geojson_data = !empty($model->geojson) ? Json::encode($model->geojson) : 'null'
 
 <?php
 // 4. Quản lý toàn bộ script bằng registerJs
+// GeoServer qua proxy gs.php (tránh lỗi mixed content http/https)
+$gsBase = Yii::getAlias('@web') . '/gs.php';
 $js = <<<JS
 // --- KHỞI TẠO BẢN ĐỒ VÀ CÁC LỚP NỀN ---
 const defaultCenter = [10.737202088, 106.915000047];
@@ -237,8 +239,8 @@ const baseLayers = {
 };
 
 const overlayers = {
-    "Hầm kỹ thuật": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-    layers: 'capnuoc_hocau:network_hamkythuat',
+    "Hầm kỹ thuật": L.tileLayer.wms('{$gsBase}/capnuoc_caisao/wms', {
+    layers: 'capnuoc_caisao:network_hamkythuat',
     format: 'image/png',
     transparent: true,
     maxZoom: 22 // Đặt maxZoom là 22

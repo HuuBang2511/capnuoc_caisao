@@ -242,8 +242,8 @@ const baseLayers = {
 };
 
 const overlayers = {
-    "Mối nối": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-    layers: 'capnuoc_hocau:network_moinoi',
+    "Mối nối": L.tileLayer.wms('<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms', {
+    layers: 'capnuoc_caisao:network_moinoi',
     format: 'image/png',
     transparent: true,
     maxZoom: 22 // Đặt maxZoom là 22

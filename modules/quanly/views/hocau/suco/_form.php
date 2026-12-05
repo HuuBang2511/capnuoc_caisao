@@ -237,8 +237,8 @@ $this->params['breadcrumbs'][] = $this->title;
 
 <script>
 var map = L.map('map').setView([
-    <?= ($model->lat != null) ? $model->lat : 10.737202088 ?>,
-    <?= ($model->long != null) ? $model->long : 106.915000047 ?>
+    <?= ($model->lat != null) ? $model->lat : 10.345038 ?>,
+    <?= ($model->long != null) ? $model->long : 105.467377 ?>
 ], 16);
 
 var googleMap = L.tileLayer('http://{s}.google.com/vt/lyrs=r&x={x}&y={y}&z={z}', {
@@ -262,34 +262,32 @@ const baseLayers = {
     }),
 };
 
-const overlayers = {
-    "Sự cố": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-    layers: 'capnuoc_hocau:network_suco',
-    format: 'image/png',
-    transparent: true,
-    maxZoom: 22 
-}),
-    "Ống phân phối": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-        layers: 'capnuoc_hocau:network_ongphanphoi',
+// Lớp GeoServer (cùng nguồn với bản đồ quanly/map/cai-sao)
+const GEO_WMS = '<?= Yii::getAlias('@web') ?>/gs.php/capnuoc_caisao/wms';
+function geoLayer(name, zIndex) {
+    return L.tileLayer.wms(GEO_WMS, {
+        layers: 'capnuoc_caisao:' + name,
         format: 'image/png',
         transparent: true,
-        maxZoom: 22
-    }),
-    "Ống truyền dẫn": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-        layers: 'capnuoc_hocau:network_ongtruyendan',
-        format: 'image/png',
-        transparent: true,
-        maxZoom: 22
-    }),
-    "Ống dân sinh": L.tileLayer.wms('https://cello.capnuochocaumoi.vn/geoserver/capnuoc_hocau/wms', {
-        layers: 'capnuoc_hocau:network_ongdansinh',
-        format: 'image/png',
-        transparent: true,
-        maxZoom: 22
-    })
+        maxZoom: 22,
+        zIndex: zIndex
+    });
 }
 
-L.control.layers(baseLayers, overlayers).addTo(map);
+// [nhãn, tên lớp, bật sẵn]; ống vẽ dưới, điểm sự cố vẽ trên cùng
+const overlayers = {};
+[
+    ['Ống truyền dẫn', 'network_ongtruyendan', true],
+    ['Ống phân phối', 'network_ongphanphoi',  true],
+    ['Ống dân sinh',  'network_ongdansinh',   true],
+    ['Van',           'network_van',          false],
+    ['Sự cố',         'network_suco',         true],
+].forEach(function (l, i) {
+    overlayers[l[0]] = geoLayer(l[1], 10 + i);
+    if (l[2]) overlayers[l[0]].addTo(map);
+});
+
+L.control.layers(baseLayers, overlayers, { collapsed: false }).addTo(map);
 
 var icon = L.icon({
     iconUrl: '<?= Yii::$app->homeUrl ?>images/icons8-map-marker-96.png',
@@ -301,8 +299,8 @@ var icon = L.icon({
 let lastLatLng = null;
 let isManualPosition = false;
 
-const marker = new L.marker([<?= ($model->lat != null) ? $model->lat : 10.737202088 ?>,
-    <?= ($model->long != null) ? $model->long : 106.915000047 ?>
+const marker = new L.marker([<?= ($model->lat != null) ? $model->lat : 10.345038 ?>,
+    <?= ($model->long != null) ? $model->long : 105.467377 ?>
 ], {
     'draggable': 'true',
     'icon': icon,
